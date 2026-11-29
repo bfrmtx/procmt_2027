@@ -1,6 +1,8 @@
 #include "xmlcallib.h"
 #include "ui_xmlcallib.h"
 
+#include <QSaveFile>
+
 xmlcallib::xmlcallib(const QFileInfo &in_info_db, const QFileInfo &in_master_cal_db, QWidget *parent) :
     QMainWindow(parent),
     ui(new Ui::xmlcallib) {
@@ -367,6 +369,7 @@ void xmlcallib::append_plots() {
       if (this->ui->checkBox_un->isChecked()) {
         std::vector<double> unn(this->channels.at(i)->ampl_on);
         size_t ff = 0;
+        // keep V as UNIT
         for (auto &u : unn)
           u *= this->channels.at(i)->f_on[ff++];
         plt->graph(j)->setData(this->channels.at(i)->f_on, unn);
@@ -1281,42 +1284,78 @@ void xmlcallib::on_actionCSV_Format_triggered() {
 void xmlcallib::on_actionJSON_Format_triggered() {
   if (!this->channels.size())
     return;
-  QString dirname;
 
-  auto dialog = new QFileDialog(this, "select FOLDER for export");
-  dialog->setViewMode(QFileDialog::Detail);
-  dialog->setFileMode(QFileDialog::Directory);
-  dialog->setOption(QFileDialog::ShowDirsOnly, true);
-  dialog->setModal(false);
+  QFileDialog dialog(this, "select FOLDER for export");
+  dialog.setViewMode(QFileDialog::Detail);
+  dialog.setFileMode(QFileDialog::Directory);
+  dialog.setOption(QFileDialog::ShowDirsOnly, true);
+  dialog.setLabelText(QFileDialog::Accept, "select folder");
+  dialog.setFilter(QDir::NoDotAndDotDot | QDir::AllDirs);
+  if (dialog.exec() != QDialog::Accepted || dialog.selectedFiles().isEmpty())
+    return;
 
-  dialog->setLabelText(QFileDialog::Accept, "select folder");
-  dialog->setFilter(QDir::NoDotAndDotDot | QDir::AllDirs);
-  dialog->show();
-
-  QStringList fileNames;
-  if (dialog->exec())
-    fileNames = dialog->selectedFiles();
-  if (fileNames.size()) {
-    dirname = fileNames.at(0);
-  }
-  for (auto &ch : this->channels) {
-
-    QFileInfo qfix;
-    QString tmpcoil = ch->sensortype;
-    QString serno;
-    if (ch->sernum) {
-      serno = QString::number(ch->sernum).rightJustified(4, '0');
+  const QDir outputDir(dialog.selectedFiles().first());
+  const QStringList chopperSensors = {"MFS-06", "MFS-06e", "MFS-07", "MFS-07e", "MFS-10e"};
+  QStringList errors;
+  for (const auto &ch : this->channels) {
+    const QString sensor = ch->sensortype.trimmed();
+    if (sensor.isEmpty() || ch->sernum < 0) {
+      errors << "Cannot export a calibration without a valid sensor and serial number.";
+      continue;
     }
-    tmpcoil.remove("-");
-    if (dirname.size() && tmpcoil.size() && serno.size()) {
-      qfix.setFile(dirname + "/" + tmpcoil + serno + ".json");
-      qDebug() << "writing" << qfix.filePath();
-      ch->write_json(qfix);
-    } else if (!qfix.baseName().size()) {
-      qfix.setFile(dirname + "/" + ch->input_filename.baseName() + ".json");
-      ch->write_json(qfix);
+
+    const QString basename = sensor + "_" + QString::number(ch->sernum).rightJustified(4, '0');
+    const bool hasChopper = chopperSensors.contains(sensor, Qt::CaseInsensitive);
+    auto writeCalibration = [&](bool on, const QString &suffix) {
+      const auto &frequencies = on ? ch->f_on : ch->f_off;
+      const auto &amplitudes = on ? ch->ampl_on : ch->ampl_off;
+      const auto &phases = on ? ch->phase_grad_on : ch->phase_grad_off;
+      const QString path = outputDir.filePath(basename + suffix + ".json");
+      if (frequencies.empty() || frequencies.size() != amplitudes.size() || frequencies.size() != phases.size()) {
+        errors << "Missing or inconsistent calibration data for " + path;
+        return;
+      }
+
+      QJsonArray f, a, p;
+      for (size_t i = 0; i < frequencies.size(); ++i) {
+        f.append(frequencies[i]);
+        // format is mV/nT
+        a.append(amplitudes[i] * frequencies[i] * 1000.0);
+        p.append(phases[i]);
+      }
+      QJsonObject data;
+      data.insert("sensor", sensor);
+      data.insert("serial", ch->sernum);
+      data.insert("chopper", hasChopper && on ? 1 : 0);
+      data.insert("units_frequency", "Hz");
+      data.insert("units_amplitude", "mV/nT");
+      data.insert("units_phase", "degrees");
+      data.insert("datetime", ch->caltime.toString("yyyy-MM-ddTHH:mm:ss"));
+      data.insert("Operator", "");
+      data.insert("f", f);
+      data.insert("a", a);
+      data.insert("p", p);
+
+      QJsonObject root;
+      root.insert("sensor_calibration", data);
+      const QByteArray json = QJsonDocument(root).toJson();
+      QSaveFile file(path);
+      if (!file.open(QIODevice::WriteOnly) || file.write(json) != json.size() || !file.commit()) {
+        errors << "Could not write " + path + ": " + file.errorString();
+        return;
+      }
+      qDebug() << "wrote" << path;
+    };
+
+    if (hasChopper) {
+      writeCalibration(true, "_on");
+      writeCalibration(false, "_off");
+    } else {
+      writeCalibration(false, "");
     }
   }
+  if (!errors.isEmpty())
+    QMessageBox::warning(this, "JSON export", errors.join("\n"));
 }
 
 void xmlcallib::on_actionExtendFull_triggered() {

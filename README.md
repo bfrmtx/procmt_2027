@@ -5,6 +5,12 @@ ProcMT stands for **Proc**ess **M**agneto**T**elluric data.
 It is your **QC** (quality control) tool for your MT data. <br>
 Your professional SW should give better results. If ProcMT gives no results, it is questionable if your data is good enough for professional processing.
 
+Calibration JSON export uses the `sensor_calibration` format with amplitudes in
+`mV/nT`. MFS-06, MFS-06e, MFS-07, MFS-07e and MFS-10e produce separate
+`_on.json` and `_off.json` files; other sensors use one `.json` file with
+the chopper-off data and `chopper` set to 0. Missing or inconsistent
+calibration data is reported. TXT/XML input and TXT export retain both sections.
+
 I was not able to make a complete port of the "older" ProcMT version.
 But most - and all important - parts are ported to Qt 6.X
 
